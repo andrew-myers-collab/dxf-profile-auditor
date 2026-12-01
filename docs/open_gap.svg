@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110.0000 70.0000" width="800" height="509.0909">
+<rect x="0" y="0" width="110.0000" height="70.0000" fill="white"/>
+<g fill="none" stroke-width="0.2500">
+<path d="M 5.0000 5.0000 L 5.0000 65.0000" stroke="red"/>
+<path d="M 5.0000 65.0000 L 104.5000 65.0000" stroke="red"/>
+<path d="M 105.0000 65.0000 L 105.0000 5.0000" stroke="red"/>
+<path d="M 105.0000 5.0000 L 5.0000 5.0000" stroke="red"/>
+<circle class="open-end" cx="104.5000" cy="65.0000" r="1.2500" stroke="red"/>
+<circle class="open-end" cx="105.0000" cy="65.0000" r="1.2500" stroke="red"/>
+</g>
+</svg>

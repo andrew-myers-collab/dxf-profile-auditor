@@ -1,5 +1,7 @@
 # dxf-profile-auditor
 
+[![ci](https://github.com/andrew-myers-collab/dxf-profile-auditor/actions/workflows/ci.yml/badge.svg)](https://github.com/andrew-myers-collab/dxf-profile-auditor/actions/workflows/ci.yml)
+
 Flat-pattern DXF files for laser, waterjet, and punch work often fail at the machine because of open
 contours, duplicate lines, and zero-length entities that are hard to see in a viewer. `dxfaudit` reads an
 ASCII DXF file, chains the 2D profile entities into contours, reports each defect with a rule ID, and
@@ -32,27 +34,49 @@ drawing units. Exit codes: 0 = no error findings (warnings allowed), 1 = one or 
 
 ## Sample output
 
-Pending CI. The text below shows the output format; it will be replaced with the real output of the
-`Demo` and `Feature samples` steps of the GitHub Actions run.
+Real output of the `Demo` step of the GitHub Actions run (Linux GCC job; 40 of 40 CTest tests passed on
+Linux GCC and Windows MSVC). Command: `./build/dxfaudit demo demo-out`.
 
 ```
+demo-out/branch.dxf: GEO005 error: branch: 3 entity ends meet at (50.0000, 0.0000) (entity #1, handle 1A, layer CUT)
+demo-out/branch.dxf: GEO005 error: branch: 3 entity ends meet at (50.0000, 60.0000) (entity #4, handle 1D, layer CUT)
+demo-out/branch.dxf: bbox 100.0000 x 60.0000 mm  cut 405.1327 mm  pierces 2
 demo-out/clean_plate.dxf: OK  bbox 100.0000 x 60.0000 mm  cut 361.6814 mm  pierces 3
+demo-out/duplicates.dxf: GEO002 error: duplicate of entity #1 (entity #5, handle 1E, layer CUT)
+demo-out/duplicates.dxf: GEO002 error: duplicate of entity #3 (entity #6, handle 1F, layer CUT)
+demo-out/duplicates.dxf: bbox 100.0000 x 60.0000 mm  cut 520.0000 mm  pierces 1
+demo-out/extras.dxf: GEO006 warning: SPLINE is not measured; cut length is too low (entity #2, handle 1B, layer CUT)
+demo-out/extras.dxf: GEO007 warning: TEXT is not part of the cut profile (entity #3, handle 1C, layer CUT)
+demo-out/extras.dxf: GEO009 error: extrusion (1.0000, 0.0000, 0.0000) is not (0,0,1) or (0,0,-1); entity skipped (entity #4, handle 1D, layer CUT)
+demo-out/extras.dxf: UNIT001 warning: $INSUNITS is missing; units are unknown
+demo-out/extras.dxf: bbox 100.0000 x 60.0000 unitless  cut 320.0000 unitless  pierces 1
+demo-out/mirrored_arc.dxf: OK  bbox 10.0000 x 10.0000 mm  cut 35.7080 mm  pierces 1
+demo-out/near_miss.dxf: GEO001 error: open contour end at (99.9950, 0.0000) (entity #2, handle 1B, layer CUT)
+demo-out/near_miss.dxf: GEO001 error: open contour end at (100.0000, 0.0000) (entity #3, handle 1C, layer CUT)
+demo-out/near_miss.dxf: GEO004 warning: near miss: open ends (99.9950, 0.0000) and (100.0000, 0.0000) are 0.0050 apart (entity #3) (entity #2, handle 1B, layer CUT)
+demo-out/near_miss.dxf: GEO008 error: no closed contour in file
+demo-out/near_miss.dxf: bbox 100.0000 x 60.0000 mm  cut 319.9950 mm  pierces 1
+demo-out/not_dxf.dxf: DXF001 error: not an ASCII DXF file
 demo-out/open_gap.dxf: GEO001 error: open contour end at (99.5000, 0.0000) (entity #2, handle 1B, layer CUT)
-...
-9 file(s), E error(s), W warning(s)
+demo-out/open_gap.dxf: GEO001 error: open contour end at (100.0000, 0.0000) (entity #3, handle 1C, layer CUT)
+demo-out/open_gap.dxf: GEO008 error: no closed contour in file
+demo-out/open_gap.dxf: bbox 100.0000 x 60.0000 mm  cut 319.5000 mm  pierces 1
+demo-out/zero_length.dxf: GEO003 error: zero-length line (length 0.0000) (entity #5, handle 1E, layer CUT)
+demo-out/zero_length.dxf: GEO003 error: ARC radius 0.0000 is below tolerance (entity #6, handle 1F, layer CUT)
+demo-out/zero_length.dxf: bbox 100.0000 x 60.0000 mm  cut 320.0000 mm  pierces 1
+9 file(s), 14 error(s), 4 warning(s)
 ```
 
-JSON (`check --format json`), pending CI:
+JSON (`check --format json demo-out/open_gap.dxf`), from the same run:
 
-```
-{"files":[{"file":"demo-out/open_gap.dxf","units":"mm","bbox":[...],"cut_length":...,"contours":1,
-"closed":0,"open":1,"outer_area":0.0000,"findings":[{"rule":"GEO001","severity":"error","entity":2,
-"handle":"1B","message":"open contour end at (99.5000, 0.0000)","x":99.5000,"y":0.0000},...]}],
-"summary":{"files":1,"errors":3,"warnings":0}}
+```json
+{"files":[{"file":"demo-out/open_gap.dxf","units":"mm","bbox":[0.0000,0.0000,100.0000,60.0000],"cut_length":319.5000,"contours":1,"closed":0,"open":1,"outer_area":0.0000,"findings":[{"rule":"GEO001","severity":"error","entity":2,"handle":"1B","message":"open contour end at (99.5000, 0.0000)","x":99.5000,"y":0.0000},{"rule":"GEO001","severity":"error","entity":3,"handle":"1C","message":"open contour end at (100.0000, 0.0000)","x":100.0000,"y":0.0000},{"rule":"GEO008","severity":"error","entity":0,"handle":"","message":"no closed contour in file","x":0.0000,"y":0.0000}]}],"summary":{"files":1,"errors":3,"warnings":0}}
 ```
 
-SVG preview: pending CI (artifact `samples`, file `open_gap.svg`). Closed contours are black, open
+SVG preview of `open_gap.dxf`, from the same run (artifact `samples`). Closed contours are black, open
 contours are red, and each open end has a red circle.
+
+![open_gap preview](docs/open_gap.svg)
 
 ## Rules
 
