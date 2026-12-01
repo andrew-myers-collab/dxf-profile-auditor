@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            os: ubuntu-latest
+            exe: ./build/dxfaudit
+          - name: windows-msvc
+            os: windows-latest
+            exe: ./build/Release/dxfaudit.exe
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Demo
+        shell: bash
+        run: ${{ matrix.exe }} demo demo-out
+
+      # Prints the README feature samples from a real run. Exit codes 0 and 1 both count as a run here.
+      - name: Feature samples
+        shell: bash
+        run: |
+          X=${{ matrix.exe }}
+          mkdir -p ci-out
+          $X check demo-out || [ $? -eq 1 ]
+          $X check --format json demo-out/open_gap.dxf || [ $? -eq 1 ]
+          $X stats demo-out/clean_plate.dxf
+          $X check samples/open_line.dxf || [ $? -eq 1 ]
+          $X svg demo-out/open_gap.dxf -o ci-out/open_gap.svg
+          head -c 400 ci-out/open_gap.svg
+
+      # Exit codes: clean_plate 0, open_gap 1, not_dxf 2.
+      - name: Exit codes
+        shell: bash
+        run: |
+          X=${{ matrix.exe }}
+          set +e
+          $X check demo-out/clean_plate.dxf > /dev/null; a=$?
+          $X check demo-out/open_gap.dxf > /dev/null; b=$?
+          $X check demo-out/not_dxf.dxf > /dev/null; c=$?
+          set -e
+          echo "clean_plate=$a open_gap=$b not_dxf=$c"
+          [ "$a" -eq 0 ] && [ "$b" -eq 1 ] && [ "$c" -eq 2 ]
+
+      # JSON output must parse; the SVG is the README image. Linux job only.
+      - name: JSON check and SVG sample
+        if: matrix.name == 'linux-gcc'
+        shell: bash
+        run: |
+          X=${{ matrix.exe }}
+          mkdir -p ci-out
+          $X check --format json demo-out/open_gap.dxf > ci-out/open_gap.json || [ $? -eq 1 ]
+          python3 -m json.tool ci-out/open_gap.json
+          $X check --format json demo-out > ci-out/demo.json || [ $? -eq 1 ]
+          python3 -m json.tool ci-out/demo.json > /dev/null
+          $X stats --format json demo-out/clean_plate.dxf | python3 -m json.tool
+          $X generate mirrored_arc ci-out/mirrored_arc.dxf
+          $X svg ci-out/mirrored_arc.dxf -o ci-out/mirrored_arc.svg
+
+      - name: Upload samples
+        if: matrix.name == 'linux-gcc'
+        uses: actions/upload-artifact@v4
+        with:
+          name: samples
+          path: ci-out/

@@ -1,0 +1,7 @@
+build/
+out/
+demo-out/
+ci-out/
+.vs/
+.vscode/
+CMakeUserPresets.json
