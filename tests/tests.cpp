@@ -552,4 +552,404 @@ TEST(fmt_four_decimals) {
   CHECK(fmt(361.681409) == "361.6814");
 }
 
+// ---------- Round 1 helpers ----------
+
+namespace {
+
+Report audit_opt(const std::string& text, const Options& o) { return audit("t.dxf", text, o); }
+
+Options curves_on() {
+  Options o;
+  o.measure_curves = true;
+  return o;
+}
+
+Options blocks_on() {
+  Options o;
+  o.expand_blocks = true;
+  return o;
+}
+
+std::string message_of(const Report& r, const std::string& id) {
+  for (const Finding& f : r.findings)
+    if (f.rule == id) return f.message;
+  return "";
+}
+
+std::string save_text(const std::string& path, const std::string& text) {
+  std::ofstream f(path, std::ios::binary);
+  f << text;
+  return path;
+}
+
+// Closed-form length of the quadratic Bezier curve p0, p1, p2.
+double bezier2_length(Vec p0, Vec p1, Vec p2) {
+  double ax = p0.x - 2 * p1.x + p2.x, ay = p0.y - 2 * p1.y + p2.y;
+  double bx = p1.x - p0.x, by = p1.y - p0.y;
+  double a = ax * ax + ay * ay, b = ax * bx + ay * by, c = bx * bx + by * by;
+  double k = c / a - (b / a) * (b / a);
+  auto f = [k](double u) {
+    double q = std::sqrt(u * u + k);
+    return u / 2 * q + k / 2 * std::log(u + q);
+  };
+  return 2 * std::sqrt(a) * (f(1 + b / a) - f(b / a));
+}
+
+void square_block(DxfWriter& w, const std::string& name, double size) {
+  w.begin_block(name, {0, 0});
+  w.line({0, 0}, {size, 0});
+  w.line({size, 0}, {size, size});
+  w.line({size, size}, {0, size});
+  w.line({0, size}, {0, 0});
+  w.end_block();
+}
+
+}  // namespace
+
+// ---------- 1.1 ELLIPSE measured ----------
+
+TEST(ellipse_full_circle_length) {
+  DxfWriter w;
+  w.ellipse({3, 4}, {10, 0}, 1.0, 0, 2 * kPi);
+  Report r = audit_opt(w.str(), curves_on());
+  CHECK(r.dwg.segments.size() == 1);
+  CHECK_NEAR(r.cut_length, 2 * kPi * 10, 1e-6);
+  CHECK(r.closed == 1);
+  CHECK(r.findings.empty());
+  CHECK_NEAR(r.box.xmin, -7.0, 1e-6);  // bounding box from the flattened points
+  CHECK_NEAR(r.box.ymax, 14.0, 1e-6);
+  if (r.dwg.segments.size() == 1) CHECK(r.dwg.segments[0].pts.size() == 65);  // 64 intervals per full turn
+}
+
+TEST(ellipse_ratio_half_ramanujan) {
+  DxfWriter w;
+  w.ellipse({0, 0}, {0, 10}, 0.5, 0, 2 * kPi);  // major axis on Y
+  double a = 10, b = 5, h = (a - b) * (a - b) / ((a + b) * (a + b));
+  double ramanujan = kPi * (a + b) * (1 + 3 * h / (10 + std::sqrt(4 - 3 * h)));
+  Report r = audit_opt(w.str(), curves_on());
+  CHECK_NEAR(r.cut_length, ramanujan, 1e-4);
+  CHECK_NEAR(r.box.ymax, 10.0, 1e-6);
+  CHECK_NEAR(r.box.xmax, 5.0, 1e-6);
+}
+
+TEST(ellipse_half_closes_with_line) {
+  DxfWriter w;
+  w.ellipse({0, 0}, {10, 0}, 0.5, 0, kPi);
+  w.line({-10, 0}, {10, 0});
+  Report r = audit_opt(w.str(), curves_on());
+  CHECK(count_rule(r, "GEO001") == 0);
+  CHECK(r.closed == 1);
+  CHECK(r.findings.empty());
+  CHECK_NEAR(r.box.ymax, 5.0, 1e-6);
+  CHECK_NEAR(r.outer_area, 25 * kPi, 0.5);  // half of pi a b, less the flattening loss
+  DxfWriter m;  // extrusion (0,0,-1) puts the minor axis on the other side
+  m.extrusion(0, 0, -1);
+  m.ellipse({0, 0}, {10, 0}, 0.5, 0, kPi);
+  Report rm = audit_opt(m.str(), curves_on());
+  CHECK_NEAR(rm.box.ymin, -5.0, 1e-6);
+  CHECK_NEAR(rm.box.xmax, 10.0, 1e-6);
+}
+
+TEST(ellipse_geo006_without_flag) {
+  DxfWriter w;
+  w.ellipse({0, 0}, {10, 0}, 0.5, 0, 2 * kPi);
+  Report off = audit_text(w.str());
+  CHECK(count_rule(off, "GEO006") == 1);
+  CHECK(message_of(off, "GEO006") == "ELLIPSE is not measured; cut length is too low");
+  CHECK(off.dwg.segments.empty());
+  CHECK(count_rule(audit_opt(w.str(), curves_on()), "GEO006") == 0);
+}
+
+TEST(ellipse_json_cut_length) {
+  DxfWriter w;
+  w.ellipse({0, 0}, {10, 0}, 1.0, 0, 2 * kPi);
+  std::string path = save_text("t_ellipse.dxf", w.str()), text;
+  CHECK(run_cli({"check", "--measure-curves", "--format", "json", path}, &text) == 0);
+  CHECK(contains(text, "\"cut_length\":62.8319"));
+  CHECK(run_cli({"check", "--format", "json", path}, &text) == 1);  // not measured: no closed contour
+  CHECK(contains(text, "\"cut_length\":0.0000"));
+  CHECK(run_cli({"stats", "--measure-curves", path}, &text) == 0);
+  CHECK(contains(text, "cut_length  62.8319"));
+}
+
+// ---------- 1.2 SPLINE measured ----------
+
+TEST(spline_degree1_polygon) {
+  DxfWriter w;
+  w.spline(1, {0, 0, 1, 2, 3, 4, 4}, {{0, 0}, {10, 0}, {10, 10}, {0, 10}, {0, 20}});
+  Report r = audit_opt(w.str(), curves_on());
+  CHECK(r.dwg.segments.size() == 1);
+  CHECK_NEAR(r.cut_length, 40.0, 1e-6);
+  CHECK(count_rule(r, "GEO006") == 0);
+  if (r.dwg.segments.size() == 1) CHECK(r.dwg.segments[0].pts.size() == 81);  // 16 steps per control point
+}
+
+TEST(spline_quadratic_bezier_length) {
+  DxfWriter w;
+  w.spline(2, {0, 0, 0, 1, 1, 1}, {{0, 0}, {5, 2}, {10, 0}});
+  Report r = audit_opt(w.str(), curves_on());
+  CHECK_NEAR(r.cut_length, bezier2_length({0, 0}, {5, 2}, {10, 0}), 1e-3);
+  // Rational form: a quarter circle of radius 10 from weights 1, sqrt(2)/2, 1.
+  DxfWriter q;
+  q.spline(2, {0, 0, 0, 1, 1, 1}, {{10, 0}, {10, 10}, {0, 10}}, {1, std::sqrt(2.0) / 2, 1});
+  Report rq = audit_opt(q.str(), curves_on());
+  CHECK(rq.dwg.segments.size() == 1);
+  if (rq.dwg.segments.size() == 1)
+    for (const Vec& p : rq.dwg.segments[0].pts) CHECK_NEAR(std::hypot(p.x, p.y), 10.0, 1e-6);
+}
+
+TEST(spline_clamped_ends) {
+  DxfWriter w;
+  w.spline(3, {0, 0, 0, 0, 1, 2, 2, 2, 2}, {{0, 0}, {10, 5}, {20, -5}, {30, 5}, {40, 0}});
+  Report r = audit_opt(w.str(), curves_on());
+  CHECK(r.dwg.segments.size() == 1);
+  if (r.dwg.segments.size() != 1) return;
+  const Segment& s = r.dwg.segments[0];
+  CHECK_NEAR(s.p0.x, 0.0, kEps);
+  CHECK_NEAR(s.p0.y, 0.0, kEps);
+  CHECK_NEAR(s.p1.x, 40.0, kEps);
+  CHECK_NEAR(s.p1.y, 0.0, kEps);
+  CHECK(count_rule(r, "GEO001") == 2);  // an open curve has two open ends
+}
+
+TEST(spline_fit_points_keep_geo006) {
+  const char* fit =
+      "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n5\n1A\n8\nCUT\n70\n8\n71\n3\n72\n0\n73\n0\n74\n2\n"
+      "11\n0.0\n21\n0.0\n31\n0.0\n11\n10.0\n21\n5.0\n31\n0.0\n0\nENDSEC\n0\nEOF\n";
+  Report r = audit_opt(fit, curves_on());
+  CHECK(count_rule(r, "GEO006") == 1);
+  CHECK(contains(message_of(r, "GEO006"), "fit-point spline is not measured"));
+  CHECK(r.dwg.segments.empty());
+}
+
+TEST(spline_bad_data_extras) {
+  Report r = audit_opt(sample("extras"), curves_on());
+  CHECK(count_rule(r, "GEO006") == 1);
+  CHECK(contains(message_of(r, "GEO006"), "bad spline data"));
+  DxfWriter w;  // 4 knots, but 3 control points of degree 2 need 6
+  w.spline(2, {0, 0, 1, 1}, {{0, 0}, {5, 5}, {10, 0}});
+  Report b = audit_opt(w.str(), curves_on());
+  CHECK(contains(message_of(b, "GEO006"), "bad spline data"));
+  CHECK(b.dwg.segments.empty());
+}
+
+// ---------- 1.3 Block expansion ----------
+
+TEST(block_inserted_square_closes) {
+  DxfWriter w;
+  square_block(w, "SQ", 10);
+  w.insert("SQ", {5, 5});
+  Report r = audit_opt(w.str(), blocks_on());
+  CHECK(r.closed == 1);
+  CHECK(r.findings.empty());
+  CHECK_NEAR(r.box.xmin, 5.0, kEps);
+  CHECK_NEAR(r.box.xmax, 15.0, kEps);
+  CHECK(r.dwg.entities.size() == 1);
+  if (r.dwg.entities.size() == 1) CHECK(r.dwg.entities[0].handle == "1E");  // the INSERT handle
+  for (const Segment& s : r.dwg.segments) CHECK(s.entity == 1);
+  Report off = audit_text(w.str());
+  CHECK(count_rule(off, "GEO007") == 1);
+  CHECK(count_rule(off, "GEO008") == 1);
+}
+
+TEST(block_rotation_90) {
+  DxfWriter w;
+  w.begin_block("L", {1, 0});
+  w.line({1, 0}, {11, 0});
+  w.arc({1, 0}, 2, 0, 90);
+  w.end_block();
+  w.insert("L", {5, 5}, 1, 1, 90);
+  Report r = audit_opt(w.str(), blocks_on());
+  CHECK(r.dwg.segments.size() == 2);
+  if (r.dwg.segments.size() != 2) return;
+  const Segment &ln = r.dwg.segments[0], &arc = r.dwg.segments[1];
+  CHECK_NEAR(ln.p0.x, 5.0, kEps);
+  CHECK_NEAR(ln.p0.y, 5.0, kEps);
+  CHECK_NEAR(ln.p1.x, 5.0, kEps);
+  CHECK_NEAR(ln.p1.y, 15.0, kEps);
+  CHECK_NEAR(arc.center.x, 5.0, kEps);
+  CHECK_NEAR(arc.center.y, 5.0, kEps);
+  CHECK_NEAR(arc.p0.x, 5.0, kEps);
+  CHECK_NEAR(arc.p0.y, 7.0, kEps);
+  CHECK_NEAR(arc.p1.x, 3.0, kEps);
+  CHECK_NEAR(arc.p1.y, 5.0, kEps);
+  CHECK_NEAR(arc.sweep, kPi / 2, kEps);
+}
+
+TEST(block_scale_doubles_cut_length) {
+  DxfWriter one, two;
+  for (DxfWriter* w : {&one, &two}) {
+    w->begin_block("P", {0, 0});
+    w->lwpoly({{0, 0}, {10, 0}, {10, 10}, {0, 10}}, {}, true);
+    w->circle({5, 5}, 2);
+    w->end_block();
+  }
+  one.insert("P", {0, 0});
+  two.insert("P", {0, 0}, 2, 2);
+  Report r1 = audit_opt(one.str(), blocks_on()), r2 = audit_opt(two.str(), blocks_on());
+  CHECK_NEAR(r1.cut_length, 40 + 4 * kPi, 1e-9);
+  CHECK_NEAR(r2.cut_length, 2 * r1.cut_length, 1e-9);
+  CHECK(r2.closed == 2);
+  CHECK_NEAR(r2.outer_area, 400.0, 1e-9);
+}
+
+TEST(block_depth_nine_blk001) {
+  DxfWriter deep;  // B1 inserts B2 ... B8 inserts B9: nine INSERT levels
+  for (int i = 1; i <= 8; ++i) {
+    deep.begin_block("B" + std::to_string(i), {0, 0});
+    deep.insert("B" + std::to_string(i + 1), {0, 0});
+    deep.end_block();
+  }
+  square_block(deep, "B9", 10);
+  deep.insert("B1", {0, 0});
+  Report r = audit_opt(deep.str(), blocks_on());
+  CHECK(count_rule(r, "BLK001") == 1);
+  CHECK(r.dwg.segments.empty());
+  DxfWriter ok;  // eight INSERT levels are expanded
+  for (int i = 1; i <= 7; ++i) {
+    ok.begin_block("B" + std::to_string(i), {0, 0});
+    ok.insert("B" + std::to_string(i + 1), {1, 0});
+    ok.end_block();
+  }
+  square_block(ok, "B8", 10);
+  ok.insert("B1", {0, 0});
+  Report r8 = audit_opt(ok.str(), blocks_on());
+  CHECK(count_rule(r8, "BLK001") == 0);
+  CHECK(r8.closed == 1);
+  CHECK_NEAR(r8.box.xmin, 7.0, kEps);  // seven nested offsets of 1
+  DxfWriter self;  // a block that inserts itself stops at depth 8
+  self.begin_block("SELF", {0, 0});
+  self.line({0, 0}, {1, 0});
+  self.insert("SELF", {0, 0});
+  self.end_block();
+  self.insert("SELF", {0, 0});
+  Report rs = audit_opt(self.str(), blocks_on());
+  CHECK(count_rule(rs, "BLK001") == 1);
+  CHECK(rs.dwg.segments.size() == 8);
+}
+
+TEST(block_missing_blk003) {
+  DxfWriter w;
+  w.insert("NOPE", {3, 4});
+  Report r = audit_opt(w.str(), blocks_on());
+  CHECK(count_rule(r, "BLK003") == 1);
+  CHECK(contains(message_of(r, "BLK003"), "NOPE"));
+  CHECK(count_rule(r, "GEO007") == 0);
+  CHECK(count_errors(r) == 2);  // BLK003 and GEO008
+}
+
+TEST(block_nonuniform_circle_blk002) {
+  DxfWriter w;
+  w.begin_block("C", {0, 0});
+  w.circle({0, 0}, 5);
+  w.arc({0, 0}, 5, 0, 90);
+  w.line({0, 0}, {10, 0});
+  w.end_block();
+  w.insert("C", {0, 0}, 2, 1);
+  Report r = audit_opt(w.str(), blocks_on());
+  CHECK(count_rule(r, "BLK002") == 2);  // the circle and the arc
+  CHECK(r.dwg.circles.empty());
+  CHECK(r.dwg.segments.size() == 1);
+  CHECK_NEAR(r.cut_length, 20.0, 1e-9);  // the line still scales
+  DxfWriter m;  // a mirror (-1, 1) keeps circles round
+  m.begin_block("C", {0, 0});
+  m.circle({3, 0}, 5);
+  m.end_block();
+  m.insert("C", {0, 0}, -1, 1);
+  Report rm = audit_opt(m.str(), blocks_on());
+  CHECK(count_rule(rm, "BLK002") == 0);
+  CHECK(rm.dwg.circles.size() == 1);
+  if (rm.dwg.circles.size() == 1) CHECK_NEAR(rm.dwg.circles[0].center.x, -3.0, kEps);
+  std::string path = save_text("t_blk002.dxf", w.str());
+  CHECK(run_cli({"check", "--expand-blocks", "--disable", "BLK002", path}) == 1);  // GEO001 and GEO008 stay
+  CHECK(run_cli({"check", "--disable", "BLK004", path}) == 2);
+}
+
+// ---------- 1.4 Layer rules ----------
+
+TEST(layer_left_out_lay001) {
+  Options o;
+  o.ignore_layers = {"DIM", "NOTES"};
+  Report r = audit_opt(sample("layers"), o);
+  CHECK(rules_of(r) == std::vector<std::string>({"LAY001", "LAY001"}));
+  CHECK(r.contours == 1);
+  CHECK(r.closed == 1);
+  CHECK_NEAR(r.cut_length, 320.0, 1e-9);
+  CHECK_NEAR(r.box.ymin, 0.0, 1e-9);  // the DIM line at y = -10 is not in the box
+  Options only;
+  only.layers = {"CUT"};
+  CHECK(rules_of(audit_opt(sample("layers"), only)) == std::vector<std::string>({"LAY001", "LAY001"}));
+}
+
+TEST(layer_count_in_message) {
+  DxfWriter w;
+  w.lwpoly({{0, 0}, {10, 0}, {10, 10}, {0, 10}}, {}, true);
+  w.layer("DIM");
+  w.line({0, -5}, {10, -5});
+  w.line({0, -6}, {10, -6});
+  w.other("TEXT", {0, -7});
+  Options o;
+  o.layers = {"cut"};  // names compare without case
+  Report r = audit_opt(w.str(), o);
+  CHECK(count_rule(r, "LAY001") == 1);
+  CHECK(message_of(r, "LAY001") == "layer DIM: 3 entity(s) left out");
+  CHECK(r.closed == 1);
+  CHECK(r.findings.size() == 1);
+}
+
+TEST(layer_ignore_wins) {
+  Options o;
+  o.layers = {"CUT"};
+  o.ignore_layers = {"cut"};
+  Report r = audit_opt(rect_lines(), o);
+  CHECK(count_rule(r, "LAY001") == 1);
+  CHECK(message_of(r, "LAY001") == "layer CUT: 4 entity(s) left out");
+  CHECK(count_rule(r, "GEO008") == 1);
+  CHECK(r.dwg.segments.empty());
+}
+
+TEST(layer_no_flag_unchanged) {
+  CHECK(rules_of(audit_sample("layers")) == std::vector<std::string>({"GEO001", "GEO001", "GEO007"}));
+  std::string path = write_sample("layers"), text;
+  CHECK(run_cli({"check", path}) == 1);
+  CHECK(run_cli({"check", "--ignore-layers", "DIM,NOTES", path}, &text) == 0);
+  CHECK(contains(text, "t_layers.dxf: LAY001 warning: layer DIM: 1 entity(s) left out\n"));
+  CHECK(last_line(text) == "1 file(s), 0 error(s), 2 warning(s)");
+  CHECK(run_cli({"check", "--layers", ",", path}) == 2);
+  CHECK(run_cli({"check", "--layers"}) == 2);
+}
+
+// ---------- Round 1 samples and demo ----------
+
+TEST(extra_samples_expected) {
+  CHECK(extra_sample_names() == std::vector<std::string>({"curves", "blocks", "layers"}));
+  CHECK(rules_of(audit_sample("curves")) == std::vector<std::string>({"GEO006", "GEO006", "GEO006", "GEO008"}));
+  Report c = audit_opt(sample("curves"), curves_on());
+  CHECK(c.findings.empty());
+  CHECK(c.closed == 2);
+  CHECK_NEAR(c.cut_length, 309.9117, 1e-3);
+  CHECK(rules_of(audit_sample("blocks")) == std::vector<std::string>({"GEO007", "GEO007", "GEO008"}));
+  Report b = audit_opt(sample("blocks"), blocks_on());
+  CHECK(b.findings.empty());
+  CHECK(b.closed == 6);
+  CHECK_NEAR(b.cut_length, 640 + 40 * kPi, 1e-6);
+  CHECK(fmt(b.box.xmax - b.box.xmin) == "190.0000");
+  CHECK(fmt(b.box.ymax - b.box.ymin) == "100.0000");
+}
+
+TEST(demo_extended) {
+  std::string text;
+  CHECK(run_cli({"demo", "t_demo_ext", "--extended"}, &text) == 0);
+  CHECK(last_line(text).rfind("12 file(s), ", 0) == 0);
+  CHECK(contains(text, "t_demo_ext/curves.dxf: GEO006 warning: ELLIPSE is not measured"));
+  CHECK(run_cli({"demo", "t_demo_ext2", "--extended", "--measure-curves", "--expand-blocks", "--ignore-layers",
+                 "DIM,NOTES"},
+                &text) == 0);
+  CHECK(contains(text, "t_demo_ext2/curves.dxf: OK  bbox 100.0000 x 52.5000 mm"));
+  CHECK(contains(text, "t_demo_ext2/blocks.dxf: OK  bbox 190.0000 x 100.0000 mm  cut 765.6637 mm  pierces 6\n"));
+  CHECK(run_cli({"check", "--extended", "t_demo_ext"}) == 2);  // --extended is for demo only
+  CHECK(run_cli({"generate", "curves", "t_gen_curves.dxf"}) == 0);
+  CHECK(read_file("t_gen_curves.dxf") == sample("curves"));
+}
+
 int main(int argc, char** argv) { return check::run_all(argc, argv); }

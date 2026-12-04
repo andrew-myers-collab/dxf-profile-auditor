@@ -26,6 +26,17 @@ dxfaudit stats FILE [--tol T] [--format text|json]
 dxfaudit svg FILE -o OUT.svg [--tol T]
 dxfaudit generate NAME OUT.dxf
 dxfaudit demo DIR
+dxfaudit demo DIR --extended          # also writes and checks the extra samples (curves, blocks, layers)
+```
+
+Options for `check`, `stats`, `svg`, and `demo` (all off by default; without them the output is the same as
+in version 1.0.0):
+
+```
+--measure-curves        measure ELLIPSE and SPLINE (else GEO006)
+--expand-blocks         expand INSERT from the BLOCKS section (else GEO007)
+--layers L,L            only these layers form contours
+--ignore-layers L,L     leave these layers out (wins over --layers)
 ```
 
 PATH is a file or a folder (all `*.dxf`, not recursive, sorted by name). The default tolerance is 0.001
@@ -87,14 +98,18 @@ contours are red, and each open end has a red circle.
 | GEO003 | error | Zero length: line or polyline segment shorter than tol, arc or circle radius below tol, or arc length below tol. |
 | GEO004 | warning | Two open ends are closer than `10 * tol` but farther than tol (near miss). The message gives the gap. |
 | GEO005 | error | A node has degree 3 or more (branch). |
-| GEO006 | warning | SPLINE or ELLIPSE found; it is not measured, so the cut length is too low. |
-| GEO007 | warning | TEXT, MTEXT, DIMENSION, INSERT, HATCH, or POINT in ENTITIES (not part of the cut profile). |
+| GEO006 | warning | SPLINE or ELLIPSE found; it is not measured, so the cut length is too low. With `--measure-curves`: only for a fit-point spline (`fit-point spline is not measured`) or bad data (`bad spline data`, `bad ellipse data`). |
+| GEO007 | warning | TEXT, MTEXT, DIMENSION, INSERT, HATCH, or POINT in ENTITIES (not part of the cut profile). With `--expand-blocks`, INSERT is expanded instead. |
 | GEO008 | error | No closed contour in the file. |
 | GEO009 | error | Extrusion is not (0,0,1) or (0,0,-1) (3D entity). The entity is skipped. |
 | UNIT001 | warning | `$INSUNITS` is missing or 0. |
+| BLK001 | error | `--expand-blocks`: INSERT nesting deeper than 8 levels (the deeper INSERT is not expanded), or more than 100000 block entities in one file. |
+| BLK002 | error | `--expand-blocks`: non-uniform INSERT scale on an ARC, CIRCLE, or polyline bulge arc. That arc or circle is skipped. |
+| BLK003 | error | `--expand-blocks`: INSERT names a block that is not in the BLOCKS section. |
+| LAY001 | warning | `--layers` / `--ignore-layers`: one finding per left-out layer, with the entity count (`layer DIM: 3 entity(s) left out`). |
 | DXF001 | error | The file is not ASCII DXF (non-integer group code or odd line count), or cannot be read. |
 
-`--disable GEO004,UNIT001` turns rules off. An unknown rule ID is a usage error (exit 2).
+`--disable GEO004,UNIT001` turns rules off. It accepts the BLK and LAY IDs too. An unknown rule ID is a usage error (exit 2).
 
 ## Metrics and formulas
 
@@ -107,6 +122,31 @@ contours are red, and each open end has a red circle.
 - Pierce count = closed contours + open contours.
 - `outer_area` (in `stats` and JSON): the largest closed contour, by the shoelace formula over the nodes
   plus `0.5 r^2 (theta - sin theta)` for each arc.
+
+Curves (`--measure-curves`):
+
+- ELLIPSE: center 10/20, major axis end 11/21 (relative to the center), ratio 40, start and end parameter
+  41/42 in radians. Point at t: `c + cos t * M + sin t * ratio * perp(M)`, `perp(x, y) = (-y, x)`. Center and
+  axis are world points; extrusion (0,0,-1) puts the minor axis on the other side (`-perp(M)`). The sweep is
+  `end - start` in (0, 2 pi]; a sweep below 1e-9 rad is a full turn.
+- Ellipse length: composite Simpson's rule with 1024 intervals on `|dP/dt|`. For chaining, the bounding box,
+  and the SVG, the ellipse is a polyline with 64 points per full turn (pro rata).
+- SPLINE: degree 71, knot count 72, control point count 73, knots 40, control points 10/20, weights 41
+  (default 1). De Boor's algorithm (rational form when weights are present) at `16 * control points`
+  parameter steps from knot `degree` to knot `control points`. Length = polyline length; the ends are the
+  first and last evaluated point. Counts that do not agree give GEO006 `bad spline data`.
+- `outer_area` adds the area between each flattened curve and its chord.
+
+Blocks (`--expand-blocks`):
+
+- A block point p maps to `insert + R(rotation) * (S * (p - base))` (INSERT 10/20, 41/42 scale, 50 rotation
+  in degrees; BLOCK base 10/20). Nested maps compose. An INSERT with extrusion (0,0,-1) mirrors X.
+- Expanded geometry keeps the INSERT entity number and handle, so findings point to the INSERT.
+- An arc or circle keeps its shape under rotation, uniform scale, and mirror; any other scale gives BLK002.
+- Block entities on layer `0` take the layer of the INSERT (for the layer rules).
+
+Layers (`--layers`, `--ignore-layers`): an entity on a left-out layer is not in the geometry, the metrics, or
+the other findings. Names compare without case. An empty layer name counts as `0`.
 
 Check value from the `clean_plate` sample: `2(90 + 50) + 2 pi 5 + 2(2 pi 4) = 361.6814`, 3 pierces.
 
@@ -132,8 +172,10 @@ Check value from the `clean_plate` sample: `2(90 + 50) + 2 pi 5 + 2(2 pi 4) = 36
 ## Limits
 
 - ASCII DXF only. Binary DXF and DWG give DXF001; they are not read.
-- SPLINE and ELLIPSE are reported, not measured. Blocks are not expanded (INSERT is reported).
-- No self-intersection check, no repair, no nesting, no kerf compensation. Layer names are reported only.
+- Curves are measured only with `--measure-curves`. A fit-point spline (no control points) is not measured.
+  Spline length is a polyline length with `16 * control points` steps, so it is a little low on tight bends.
+- Blocks are expanded only with `--expand-blocks`. MINSERT rows and columns (70/71) and ATTRIB are not read.
+- No self-intersection check, no repair, no nesting, no kerf compensation.
 - The tool reports what it checked. A file with no findings is not proof that it is ready for a machine.
 
 ## Data
@@ -152,6 +194,14 @@ All data is synthetic. The samples come from `dxfaudit generate` / `dxfaudit dem
 | extras | GEO006, GEO007, GEO009, UNIT001 |
 | mirrored_arc | none |
 | not_dxf | DXF001 (exit 2 when named directly) |
+
+Extra samples, written by `demo DIR --extended` and `generate NAME`:
+
+| Sample | Without flags | With the flag |
+|---|---|---|
+| curves | GEO006 x3, GEO008 | `--measure-curves`: none (2 closed contours) |
+| blocks | GEO007 x2, GEO008 | `--expand-blocks`: none (6 closed contours, cut `640 + 40 pi = 765.6637`) |
+| layers | GEO001 x2, GEO007 | `--ignore-layers DIM,NOTES`: LAY001 x2 |
 
 Reference: Autodesk DXF Reference (group codes for HEADER and ENTITIES, LWPOLYLINE bulge, OCS arbitrary axis).
 

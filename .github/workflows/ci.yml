@@ -85,3 +85,24 @@ jobs:
         with:
           name: samples
           path: ci-out/
+
+      # Round 1: extra samples, --measure-curves, --expand-blocks, --ignore-layers. Exit codes are checked.
+      - name: Curves, blocks, and layers
+        shell: bash
+        run: |
+          X=${{ matrix.exe }}
+          mkdir -p ci-out
+          $X demo demo-ext --extended
+          $X demo demo-ext2 --extended --measure-curves --expand-blocks --ignore-layers DIM,NOTES
+          set +e
+          $X check demo-ext/curves.dxf > /dev/null; a=$?
+          $X check --measure-curves demo-ext/curves.dxf; b=$?
+          $X check demo-ext/blocks.dxf > /dev/null; c=$?
+          $X check --expand-blocks demo-ext/blocks.dxf; d=$?
+          $X check demo-ext/layers.dxf > /dev/null; e=$?
+          $X check --ignore-layers DIM,NOTES demo-ext/layers.dxf; f=$?
+          $X stats --measure-curves demo-ext/curves.dxf; g=$?
+          $X svg --measure-curves demo-ext/curves.dxf -o ci-out/curves.svg; h=$?
+          set -e
+          echo "curves=$a/$b blocks=$c/$d layers=$e/$f stats=$g svg=$h"
+          test "$a$b$c$d$e$f$g$h" = "10101000"

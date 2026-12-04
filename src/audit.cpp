@@ -140,10 +140,15 @@ const std::vector<std::string>& rule_ids() {
   return ids;
 }
 
+const std::vector<std::string>& extra_rule_ids() {
+  static const std::vector<std::string> ids = {"BLK001", "BLK002", "BLK003", "LAY001"};
+  return ids;
+}
+
 Report audit(const std::string& file, const std::string& text, const Options& opt) {
   Report r;
   r.file = file;
-  r.dwg = parse_dxf(text, opt.tol);
+  r.dwg = parse_dxf(text, opt);
   r.ok = r.dwg.ok;
   r.findings = r.dwg.findings;
   if (r.ok) analyze(r, opt.tol);
