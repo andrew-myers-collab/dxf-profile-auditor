@@ -28,6 +28,12 @@ const char* kUsage =
     "  dxfaudit generate NAME OUT.dxf\n"
     "  dxfaudit demo DIR\n"
     "  dxfaudit --help | --version\n"
+    "  dxfaudit demo DIR --extended          (also writes and checks the extra samples)\n"
+    "  check, stats, svg, and demo also take:\n"
+    "    --measure-curves                    measure ELLIPSE and SPLINE (else GEO006)\n"
+    "    --expand-blocks                     expand INSERT from the BLOCKS section (else GEO007)\n"
+    "    --layers L,L                        only these layers form contours\n"
+    "    --ignore-layers L,L                 leave these layers out (wins over --layers)\n"
     "PATH is a .dxf file or a folder (all *.dxf, not recursive). Default --tol 0.001.\n"
     "Exit codes: 0 no errors, 1 error findings, 2 usage error or bad file.\n";
 
@@ -71,6 +77,25 @@ bool write_file(const std::string& path, const std::string& text) {
   std::ofstream f(path, std::ios::binary);
   f << text;
   return static_cast<bool>(f);
+}
+
+// Split "A,B,,C" into names; empty names are dropped.
+std::vector<std::string> split_list(const std::string& s) {
+  std::vector<std::string> out;
+  std::string list = s + ",";
+  size_t start = 0, comma;
+  while ((comma = list.find(',', start)) != std::string::npos) {
+    std::string item = list.substr(start, comma - start);
+    start = comma + 1;
+    if (!item.empty()) out.push_back(item);
+  }
+  return out;
+}
+
+bool known_rule(const std::string& id) {
+  const std::vector<std::string>& a = rule_ids();
+  const std::vector<std::string>& b = extra_rule_ids();
+  return std::find(a.begin(), a.end(), id) != a.end() || std::find(b.begin(), b.end(), id) != b.end();
 }
 
 struct Input {
@@ -126,7 +151,7 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
   }
 
   Options opt;
-  bool json = false;
+  bool json = false, extended = false;
   std::string outfile;
   std::vector<std::string> pos;
   for (size_t i = 1; i < args.size(); ++i) {
@@ -154,10 +179,23 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
         std::string id = list.substr(start, comma - start);
         start = comma + 1;
         if (id.empty()) continue;
-        const std::vector<std::string>& ids = rule_ids();
-        if (std::find(ids.begin(), ids.end(), id) == ids.end()) return usage_error(err, "unknown rule ID " + id);
+        if (!known_rule(id)) return usage_error(err, "unknown rule ID " + id);
         opt.disabled.push_back(id);
       }
+    } else if (a == "--measure-curves") {
+      opt.measure_curves = true;
+    } else if (a == "--expand-blocks") {
+      opt.expand_blocks = true;
+    } else if (a == "--extended") {
+      extended = true;
+    } else if (a == "--layers" || a == "--ignore-layers") {
+      if (!has_value) return usage_error(err, a + " needs a value");
+      std::vector<std::string> names = split_list(args[++i]);
+      if (names.empty()) return usage_error(err, a + " needs at least one layer name");
+      if (a == "--layers")
+        opt.layers = names;
+      else
+        opt.ignore_layers = names;
     } else if (a == "-o") {
       if (!has_value) return usage_error(err, "-o needs a value");
       outfile = args[++i];
@@ -168,6 +206,7 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     }
   }
 
+  if (extended && cmd != "demo") return usage_error(err, "--extended is for demo only");
   if (cmd == "check") {
     if (pos.empty()) return usage_error(err, "check needs at least one PATH");
     return check(pos, opt, json, out, err);
@@ -201,6 +240,7 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     if (!sample_dxf(pos[0], text)) {
       std::string names;
       for (const std::string& n : sample_names()) names += " " + n;
+      for (const std::string& n : extra_sample_names()) names += " " + n;
       return usage_error(err, "unknown sample " + pos[0] + "; names:" + names);
     }
     if (!write_file(pos[1], text)) {
@@ -216,7 +256,9 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
       err << "dxfaudit: cannot create " << pos[0] << '\n';
       return 2;
     }
-    for (const std::string& n : sample_names()) {
+    std::vector<std::string> names = sample_names();
+    if (extended) names.insert(names.end(), extra_sample_names().begin(), extra_sample_names().end());
+    for (const std::string& n : names) {
       std::string text, path = (fs::path(pos[0]) / (n + ".dxf")).generic_string();
       sample_dxf(n, text);
       if (!write_file(path, text)) {

@@ -5,3 +5,5 @@ ci-out/
 .vs/
 .vscode/
 CMakeUserPresets.json
+demo-ext/
+demo-ext2/

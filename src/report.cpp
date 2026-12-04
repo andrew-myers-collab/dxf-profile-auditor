@@ -123,6 +123,11 @@ std::string make_svg(const Report& r) {
       continue;
     }
     o << "<path d=\"M " << X(s.p0.x) << ' ' << Y(s.p0.y);
+    if (s.kind == Segment::Curve) {
+      for (size_t k = 1; k < s.pts.size(); ++k) o << " L " << X(s.pts[k].x) << ' ' << Y(s.pts[k].y);
+      o << "\" stroke=\"" << color << "\"/>\n";
+      continue;
+    }
     if (s.kind == Segment::Line) {
       o << " L ";
     } else {
